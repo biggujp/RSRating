@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RS Stage Scanner — คัดกรองหุ้นระยะสะสมเตรียมขึ้น</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <!-- PapaParse สำหรับอ่าน CSV จาก GitHub Raw URL ได้แม่นยำ -->
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js" defer></script>
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-header">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">RS</div>
+        <div>
+          <h1>RS Stage Scanner</h1>
+          <p class="subtitle">ระบบคัดกรองหุ้นสหรัฐฯ ระยะสะสมพลัง (Stage 1 &rarr; Stage 2) อัปเดตอัตโนมัติรายวัน</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="sync-badge" id="syncStatus" title="ดึงข้อมูลสดจาก GitHub Raw CSV">
+          <span class="status-dot loading" id="statusDot"></span>
+          <span id="statusText">กำลังโหลดข้อมูล...</span>
+        </div>
+        <button type="button" class="btn btn-outline" id="btnRefresh" title="ดึงข้อมูลล่าสุดใหม่">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M23 4v6h-6M1 20v-6h6" />
+            <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15" />
+          </svg>
+          <span>อัปเดตข้อมูล</span>
+        </button>
+        <button type="button" class="btn btn-primary" id="btnExportCsv">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" />
+          </svg>
+          <span>Export CSV</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Summary KPI Cards -->
+    <section class="kpi-grid" aria-label="สรุปผลการคัดกรอง">
+      <div class="kpi-card">
+        <span class="kpi-label">หุ้นทั้งหมดในฐานข้อมูล</span>
+        <strong class="kpi-value" id="kpiTotal">-</strong>
+        <span class="kpi-sub">อัปเดตทุกวันหลังตลาดสหรัฐฯ ปิด</span>
+      </div>
+      <div class="kpi-card highlight">
+        <span class="kpi-label">หุ้นผ่านเกณฑ์ระยะสะสม</span>
+        <strong class="kpi-value" id="kpiMatched">-</strong>
+        <span class="kpi-sub" id="kpiPresetLabel">โหมด: สะสมเตรียมขึ้น (Accumulation)</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">ค่าเฉลี่ย RS Percentile</span>
+        <strong class="kpi-value" id="kpiAvgRs">-</strong>
+        <span class="kpi-sub">เฉพาะหุ้นที่ผ่านการคัดกรอง</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">กลุ่มอุตสาหกรรมเด่น (Top Industry)</span>
+        <strong class="kpi-value kpi-text" id="kpiTopIndustry">-</strong>
+        <span class="kpi-sub" id="kpiTopIndustryCount">-</span>
+      </div>
+    </section>
+
+    <!-- Main Content Layout -->
+    <main class="main-layout">
+      <!-- Filter Sidebar / Collapsible Drawer on Mobile -->
+      <aside class="filter-panel" id="filterPanel">
+        <div class="filter-header">
+          <h2>ตัวกรองคัดกรองหุ้น</h2>
+          <button type="button" class="btn-text" id="btnResetFilters">รีเซ็ตค่าเริ่มต้น</button>
+        </div>
+
+        <!-- Preset Strategy Buttons -->
+        <div class="preset-group">
+          <label class="section-label">สูตรสำเร็จรูป (Presets)</label>
+          <div class="preset-buttons">
+            <button type="button" class="preset-btn active" data-preset="accumulation">
+              <strong>สะสมเตรียมขึ้น (แนะนำ)</strong>
+              <span>RS 80-95, โมเมนตัมเร่งตัว, จ่อ High</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="early_base">
+              <strong>ต้นรอบสร้างฐาน (Early Stage)</strong>
+              <span>RS 70-88, เพิ่งเริ่มงัดตัวจากฐาน</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="leader_breakout">
+              <strong>หุ้นผู้นำจ่อเบรก (Power Leader)</strong>
+              <span>RS &ge; 90, ห่าง High ไม่เกิน 5%</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="all">
+              <strong>แสดงทั้งหมด (ไม่กรอง)</strong>
+              <span>ดูหุ้นทั้งหมดในตาราง</span>
+            </button>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <!-- Filter Controls -->
+        <form id="filterForm" class="filter-form" onsubmit="return false;">
+          <div class="form-group">
+            <label for="searchTicker">ค้นหาชื่อหุ้น / อุตสาหกรรม</label>
+            <input type="text" id="searchTicker" placeholder="เช่น NVDA, Semiconductor..." />
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="minRs">RS ขั้นต่ำ</label>
+              <input type="number" id="minRs" min="0" max="99" value="80" />
+            </div>
+            <div class="form-group">
+              <label for="maxRs">RS สูงสุด</label>
+              <input type="number" id="maxRs" min="0" max="99" value="95" />
+            </div>
+          </div>
+
+          <div class="form-group checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkMomentumUp" checked />
+              <span>RS เร่งตัวขึ้น (ปัจจุบัน &gt; 1M &gt; 3M)</span>
+            </label>
+            <small class="help-text">จับสัญญาณแรงซื้อสะสมต่อเนื่องตลอด 3 เดือน</small>
+          </div>
+
+          <div class="form-group checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkTopIndustry" />
+              <span>เฉพาะอุตสาหกรรมแข็งแกร่ง (Top 25%)</span>
+            </label>
+            <small class="help-text">อ้างอิงอันดับจาก rs_industries.csv</small>
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="minFromHigh">ห่าง 52W High ต่ำสุด (%)</label>
+              <input type="number" id="minFromHigh" min="-99" max="0" step="1" value="-15" />
+            </div>
+            <div class="form-group">
+              <label for="maxFromHigh">ห่าง 52W High สูงสุด (%)</label>
+              <input type="number" id="maxFromHigh" min="-99" max="0" step="1" value="-2" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="minVol50">วอลุ่มเฉลี่ย 50 วันขั้นต่ำ (หุ้น/วัน)</label>
+            <select id="minVol50">
+              <option value="0">ไม่จำกัด</option>
+              <option value="100000">100,000+</option>
+              <option value="300000" selected>300,000+ (แนะนำ)</option>
+              <option value="500000">500,000+</option>
+              <option value="1000000">1,000,000+</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="minMarketCap">Market Cap ขั้นต่ำ</label>
+            <select id="minMarketCap">
+              <option value="0">ไม่จำกัด</option>
+              <option value="300000000">$300M+ (Small Cap)</option>
+              <option value="1000000000" selected>$1B+ (Mid/Large Cap แนะนำ)</option>
+              <option value="2000000000">$2B+</option>
+              <option value="10000000000">$10B+ (Large Cap)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="sectorFilter">กลุ่ม Sector</label>
+            <select id="sectorFilter">
+              <option value="ALL">ทุก Sector</option>
+            </select>
+          </div>
+
+          <div class="form-group checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkRevGrowth" />
+              <span>รายได้เติบโตเป็นบวก (YoY &gt; 0%)</span>
+            </label>
+          </div>
+        </form>
+      </aside>
+
+      <!-- Results Area -->
+      <section class="results-section">
+        <!-- Mobile Filter Toggle & Sort Bar -->
+        <div class="toolbar">
+          <button type="button" class="btn btn-outline mobile-only" id="btnToggleFilter">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+            </svg>
+            <span>ตัวกรอง</span>
+          </button>
+
+          <div class="result-count">
+            พบ <strong id="displayCount">0</strong> รายการ
+            <span class="hint-text">(คลิกที่แถวหุ้นเพื่อเปิดกราฟ TradingView)</span>
+          </div>
+
+          <div class="sort-control">
+            <label for="sortBy">เรียงตาม:</label>
+            <select id="sortBy">
+              <option value="rs_desc">RS Percentile (มาก &rarr; น้อย)</option>
+              <option value="rs_gain_desc">แรงส่ง RS 1 เดือน (เพิ่มขึ้นสูงสุด)</option>
+              <option value="high_asc">ใกล้ 52W High ที่สุด</option>
+              <option value="vol_desc">วอลุ่มเฉลี่ย 50 วัน (มาก &rarr; น้อย)</option>
+              <option value="mcap_desc">Market Cap (ใหญ่ &rarr; เล็ก)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Loading / Error Banner -->
+        <div id="stateMessage" class="state-box">
+          <div class="spinner"></div>
+          <p>กำลังดึงข้อมูล RS Rating ล่าสุดจาก GitHub...</p>
+        </div>
+
+        <!-- Desktop Table View -->
+        <div class="table-container" id="tableContainer" hidden>
+          <table class="stock-table">
+            <thead>
+              <tr>
+                <th>Ticker</th>
+                <th>RS Rating</th>
+                <th>พัฒนาการ RS (3M &rarr; 1M &rarr; Now)</th>
+                <th class="num">ราคา ($)</th>
+                <th class="num">ห่าง 52W High</th>
+                <th class="num">Avg Vol 50D</th>
+                <th class="num">Market Cap</th>
+                <th>Sector / Industry</th>
+                <th class="num">Ind. RS</th>
+                <th>กราฟ</th>
+              </tr>
+            </thead>
+            <tbody id="stockTableBody"></tbody>
+          </table>
+        </div>
+
+        <!-- Mobile Card View -->
+        <div class="card-list" id="mobileCardList" hidden></div>
+
+        <!-- Pagination -->
+        <div class="pagination" id="paginationBar" hidden>
+          <button type="button" class="btn btn-outline btn-sm" id="btnPrevPage">&larr; ก่อนหน้า</button>
+          <span id="pageInfo">หน้า 1 จาก 1</span>
+          <button type="button" class="btn btn-outline btn-sm" id="btnNextPage">ถัดไป &rarr;</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>
+        แหล่งข้อมูลอัตโนมัติ:
+        <a href="https://github.com/lssee003/relative-strength" target="_blank" rel="noopener noreferrer">lssee003/relative-strength</a>
+        (อัปเดตทุกวันทำการ 23:30 UTC) &bull; ใช้เพื่อการวิเคราะห์และคัดกรองเบื้องต้นเท่านั้น
+      </p>
+    </footer>
+  </div>
+</body>
+</html>
