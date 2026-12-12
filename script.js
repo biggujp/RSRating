@@ -1,24 +1,32 @@
 /**
- * RS Stage Scanner
- * ดึงข้อมูลอัตโนมัติทุกวันจาก GitHub Repository: lssee003/relative-strength
+ * RS Stage Scanner (Fast + Multi-CDN Fallback + Web Worker CSV Parsing)
+ * ดึงข้อมูลจาก lssee003/relative-strength แบบไม่ค้างหน้าจอและมีระบบสำรองหลายช่องทาง
  */
 
-const DATA_URLS = {
-  stocks: 'https://raw.githubusercontent.com/lssee003/relative-strength/main/output/rs_stocks.csv',
-  industries: 'https://raw.githubusercontent.com/lssee003/relative-strength/main/output/rs_industries.csv'
-};
+const MIRROR_SOURCES = [
+  {
+    name: 'GitHub Raw',
+    stocks: 'https://raw.githubusercontent.com/lssee003/relative-strength/main/output/rs_stocks.csv',
+    industries: 'https://raw.githubusercontent.com/lssee003/relative-strength/main/output/rs_industries.csv'
+  },
+  {
+    name: 'jsDelivr CDN',
+    stocks: 'https://cdn.jsdelivr.net/gh/lssee003/relative-strength@main/output/rs_stocks.csv',
+    industries: 'https://cdn.jsdelivr.net/gh/lssee003/relative-strength@main/output/rs_industries.csv'
+  }
+];
 
-const CACHE_KEY = 'rs_scanner_cache_v1';
-const CACHE_TTL_MS = 4 * 60 * 60 * 1000; // แคชในเบราว์เซอร์ 4 ชั่วโมง เพื่อความเร็วและลดโหลด
+const CACHE_KEY = 'rs_scanner_parsed_v2';
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // แคชข้อมูลที่ประมวลผลแล้ว 6 ชั่วโมง
+const FETCH_TIMEOUT_MS = 12000; // ตัดต่อถ้าแหล่งข้อมูลใดช้าเกิน 12 วินาที แล้วสลับสำรองทันที
 const PAGE_SIZE = 50;
 
 let allStocks = [];
 let filteredStocks = [];
-let industryMap = new Map(); // Industry Name -> Percentile
+let industryMap = new Map();
 let currentPage = 1;
 let currentPresetName = 'สะสมเตรียมขึ้น (Accumulation)';
 
-// Preset Configurations
 const PRESETS = {
   accumulation: {
     label: 'สะสมเตรียมขึ้น (Accumulation)',
@@ -70,7 +78,6 @@ const PRESETS = {
   }
 };
 
-// DOM References
 const els = {
   statusDot: document.getElementById('statusDot'),
   statusText: document.getElementById('statusText'),
@@ -108,14 +115,19 @@ const els = {
   pageInfo: document.getElementById('pageInfo')
 };
 
-// Initialize App
 document.addEventListener('DOMContentLoaded', () => {
   bindEvents();
   loadData(false);
 });
 
+window.loadData = loadData;
+
+function setLoadingDetail(msg) {
+  const detailEl = document.getElementById('loadingDetail');
+  if (detailEl) detailEl.textContent = msg;
+}
+
 function bindEvents() {
-  // Preset Buttons
   document.querySelectorAll('.preset-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
@@ -124,7 +136,6 @@ function bindEvents() {
     });
   });
 
-  // Live Filter Inputs
   const filterInputs = [
     els.searchTicker,
     els.minRs,
@@ -151,13 +162,11 @@ function bindEvents() {
     });
   });
 
-  // Refresh Button (Bypass Cache)
   els.btnRefresh.addEventListener('click', () => {
     localStorage.removeItem(CACHE_KEY);
     loadData(true);
   });
 
-  // Reset Filters
   els.btnResetFilters.addEventListener('click', () => {
     document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
     document.querySelector('.preset-btn[data-preset="accumulation"]').classList.add('active');
@@ -167,15 +176,12 @@ function bindEvents() {
     applyPreset('accumulation');
   });
 
-  // Mobile Filter Drawer Toggle
   els.btnToggleFilter.addEventListener('click', () => {
     els.filterPanel.classList.toggle('open');
   });
 
-  // Export CSV
   els.btnExportCsv.addEventListener('click', exportFilteredCsv);
 
-  // Pagination
   els.btnPrevPage.addEventListener('click', () => {
     if (currentPage > 1) {
       currentPage--;
@@ -214,56 +220,176 @@ function applyPreset(presetKey) {
   runFilterAndRender();
 }
 
+async function fetchWithTimeout(url, timeoutMs = FETCH_TIMEOUT_MS, forceBust = false) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const targetUrl = forceBust ? `${url}?v=${Date.now()}` : url;
+    const res = await fetch(targetUrl, {
+      signal: controller.signal,
+      cache: forceBust ? 'reload' : 'default'
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseCsvAsync(csvText, useWorker = true) {
+  return new Promise((resolve, reject) => {
+    if (!csvText) {
+      resolve([]);
+      return;
+    }
+    Papa.parse(csvText, {
+      header: true,
+      skipEmptyLines: true,
+      worker: useWorker && typeof Worker !== 'undefined',
+      complete: (results) => resolve(results.data || []),
+      error: (err) => {
+        if (useWorker) {
+          // Fallback to main thread if worker fails
+          Papa.parse(csvText, {
+            header: true,
+            skipEmptyLines: true,
+            worker: false,
+            complete: (r2) => resolve(r2.data || []),
+            error: (e2) => reject(e2)
+          });
+        } else {
+          reject(err);
+        }
+      }
+    });
+  });
+}
+
 async function loadData(forceRefresh = false) {
-  setSyncStatus('loading', 'กำลังดึงข้อมูลล่าสุด...');
+  setSyncStatus('loading', 'กำลังโหลด...');
   els.stateMessage.hidden = false;
+  els.stateMessage.innerHTML = `
+    <div class="spinner"></div>
+    <p id="loadingDetail">กำลังเตรียมข้อมูลหุ้น...</p>
+  `;
   els.tableContainer.hidden = true;
   els.mobileCardList.hidden = true;
   els.paginationBar.hidden = true;
 
   try {
-    // Check LocalStorage Cache first (unless forceRefresh)
     if (!forceRefresh) {
-      const cached = getCachedData();
+      const cached = getCachedParsed();
       if (cached) {
-        processLoadedData(cached.stocksCsv, cached.industriesCsv, cached.timestamp, true);
+        setLoadingDetail('กำลังเปิดข้อมูลจากแคช...');
+        applyParsedDataset(cached.stocks, cached.industries, cached.timestamp, true);
         return;
       }
     }
 
-    // Add cache-busting timestamp query param so GitHub CDN serves latest commit
-    const bust = `?t=${Date.now()}`;
-    const [stocksRes, industriesRes] = await Promise.all([
-      fetch(DATA_URLS.stocks + bust),
-      fetch(DATA_URLS.industries + bust)
-    ]);
+    let stocksCsv = null;
+    let industriesCsv = '';
+    let usedSourceName = '';
+    const errors = [];
 
-    if (!stocksRes.ok) {
-      throw new Error(`HTTP ${stocksRes.status} ขณะดึงไฟล์ rs_stocks.csv`);
+    for (const src of MIRROR_SOURCES) {
+      try {
+        setLoadingDetail(`กำลังดึงข้อมูลจาก ${src.name}...`);
+        const [sCsv, iCsv] = await Promise.all([
+          fetchWithTimeout(src.stocks, FETCH_TIMEOUT_MS, forceRefresh),
+          fetchWithTimeout(src.industries, 8000, forceRefresh).catch(() => '')
+        ]);
+        if (sCsv && sCsv.includes('Ticker')) {
+          stocksCsv = sCsv;
+          industriesCsv = iCsv;
+          usedSourceName = src.name;
+          break;
+        }
+        throw new Error('ไฟล์ข้อมูลไม่ถูกต้อง');
+      } catch (err) {
+        const reason = err.name === 'AbortError' ? 'หมดเวลาเชื่อมต่อ (Timeout)' : err.message;
+        errors.push(`${src.name}: ${reason}`);
+      }
     }
 
-    const stocksCsv = await stocksRes.text();
-    const industriesCsv = industriesRes.ok ? await industriesRes.text() : '';
-    const now = Date.now();
+    if (!stocksCsv) {
+      throw new Error(errors.join(' | ') || 'ไม่สามารถเชื่อมต่อแหล่งข้อมูลได้');
+    }
 
-    saveCachedData(stocksCsv, industriesCsv, now);
-    processLoadedData(stocksCsv, industriesCsv, now, false);
+    setLoadingDetail(`กำลังประมวลผลข้อมูล ~6,000 หุ้น (${usedSourceName})...`);
+    const [rawStocks, rawIndustries] = await Promise.all([
+      parseCsvAsync(stocksCsv, true),
+      parseCsvAsync(industriesCsv, false)
+    ]);
+
+    const industriesList = [];
+    rawIndustries.forEach((row) => {
+      if (row.Industry) {
+        industriesList.push([row.Industry.trim(), Number(row.Percentile) || 0]);
+      }
+    });
+    const indLookup = new Map(industriesList);
+
+    const stocksList = rawStocks
+      .filter((row) => row.Ticker && row.Percentile !== '')
+      .map((row) => {
+        const rs = parseFloat(row.Percentile) || 0;
+        const rs1m = parseFloat(row['1M_RS_Percentile']) || 0;
+        const rs3m = parseFloat(row['3M_RS_Percentile']) || 0;
+        const rs6m = parseFloat(row['6M_RS_Percentile']) || 0;
+
+        let pctHigh = parseFloat(row.PctFrom52WkHigh);
+        if (!isNaN(pctHigh) && Math.abs(pctHigh) <= 1.5 && pctHigh !== 0) {
+          pctHigh = pctHigh * 100;
+        }
+
+        const sector = (row.Sector || 'Other').trim();
+        const industry = (row.Industry || 'Other').trim();
+
+        return {
+          rank: parseInt(row.Rank, 10) || 9999,
+          ticker: row.Ticker.trim(),
+          exchange: (row.Exchange || '').trim(),
+          sector,
+          industry,
+          industryRs: indLookup.has(industry) ? indLookup.get(industry) : null,
+          rs,
+          rs1m,
+          rs3m,
+          rs6m,
+          rsGain1m: rs - rs1m,
+          price: parseFloat(row.Price) || 0,
+          marketCap: parseFloat(row.MarketCap) || 0,
+          pctFromHigh: isNaN(pctHigh) ? -100 : pctHigh,
+          avgVol50: parseFloat(row.AvgVol50) || 0,
+          revGrowth:
+            row.RevenueGrowth !== '' && row.RevenueGrowth != null
+              ? parseFloat(row.RevenueGrowth)
+              : null
+        };
+      });
+
+    const now = Date.now();
+    saveCachedParsed(stocksList, industriesList, now);
+    applyParsedDataset(stocksList, industriesList, now, false, usedSourceName);
   } catch (err) {
     console.error(err);
-    setSyncStatus('error', 'โหลดข้อมูลไม่สำเร็จ');
+    setSyncStatus('error', 'ดึงข้อมูลไม่สำเร็จ');
     els.stateMessage.innerHTML = `
-      <p style="color:#ef4444; font-weight:600; margin-bottom:8px;">ไม่สามารถดึงข้อมูลจาก GitHub ได้</p>
-      <p style="font-size:0.85rem;">${err.message}</p>
-      <button class="btn btn-outline" style="margin-top:12px;" onclick="loadData(true)">ลองใหม่อีกครั้ง</button>
+      <p style="color:#ef4444; font-weight:600; margin-bottom:8px;">ดึงข้อมูลไม่สำเร็จหรือใช้เวลานานเกินกำหนด</p>
+      <p style="font-size:0.83rem; color:#94a3b8; margin-bottom:14px;">สาเหตุ: ${err.message}</p>
+      <button type="button" class="btn btn-primary" onclick="window.loadData(true)">ลองดึงข้อมูลใหม่อีกครั้ง</button>
     `;
   }
 }
 
-function getCachedData() {
+function getCachedParsed() {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.stocks) || parsed.stocks.length === 0) return null;
     if (Date.now() - parsed.timestamp > CACHE_TTL_MS) return null;
     return parsed;
   } catch {
@@ -271,72 +397,23 @@ function getCachedData() {
   }
 }
 
-function saveCachedData(stocksCsv, industriesCsv, timestamp) {
+function saveCachedParsed(stocks, industries, timestamp) {
   try {
-    localStorage.setItem(
-      CACHE_KEY,
-      JSON.stringify({ stocksCsv, industriesCsv, timestamp })
-    );
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ stocks, industries, timestamp }));
   } catch {
-    // Ignore quota exceeded if CSV is large
+    // Ignore if storage quota is full
   }
 }
 
-function processLoadedData(stocksCsv, industriesCsv, timestamp, fromCache) {
-  // Parse Industries CSV
-  industryMap.clear();
-  if (industriesCsv) {
-    const parsedInd = Papa.parse(industriesCsv, { header: true, skipEmptyLines: true });
-    parsedInd.data.forEach((row) => {
-      if (row.Industry) {
-        industryMap.set(row.Industry.trim(), Number(row.Percentile) || 0);
-      }
-    });
-  }
+function applyParsedDataset(stocks, industries, timestamp, fromCache, sourceName = '') {
+  allStocks = stocks;
+  industryMap = new Map(industries || []);
 
-  // Parse Stocks CSV
-  const parsedStocks = Papa.parse(stocksCsv, { header: true, skipEmptyLines: true });
   const sectorsSet = new Set();
+  allStocks.forEach((s) => {
+    if (s.sector) sectorsSet.add(s.sector);
+  });
 
-  allStocks = parsedStocks.data
-    .filter((row) => row.Ticker && row.Percentile !== '')
-    .map((row) => {
-      const rs = parseFloat(row.Percentile) || 0;
-      const rs1m = parseFloat(row['1M_RS_Percentile']) || 0;
-      const rs3m = parseFloat(row['3M_RS_Percentile']) || 0;
-      const rs6m = parseFloat(row['6M_RS_Percentile']) || 0;
-
-      // PctFrom52WkHigh in CSV may be negative decimal (-0.08) or percentage (-8.0)
-      let pctHigh = parseFloat(row.PctFrom52WkHigh);
-      if (!isNaN(pctHigh) && Math.abs(pctHigh) <= 1.5 && pctHigh !== 0) {
-        pctHigh = pctHigh * 100;
-      }
-
-      const sector = (row.Sector || 'Other').trim();
-      const industry = (row.Industry || 'Other').trim();
-      if (sector) sectorsSet.add(sector);
-
-      return {
-        rank: parseInt(row.Rank, 10) || 9999,
-        ticker: row.Ticker.trim(),
-        exchange: (row.Exchange || '').trim(),
-        sector,
-        industry,
-        industryRs: industryMap.get(industry) ?? null,
-        rs,
-        rs1m,
-        rs3m,
-        rs6m,
-        rsGain1m: rs - rs1m,
-        price: parseFloat(row.Price) || 0,
-        marketCap: parseFloat(row.MarketCap) || 0,
-        pctFromHigh: isNaN(pctHigh) ? -100 : pctHigh,
-        avgVol50: parseFloat(row.AvgVol50) || 0,
-        revGrowth: row.RevenueGrowth !== '' && row.RevenueGrowth != null ? parseFloat(row.RevenueGrowth) : null
-      };
-    });
-
-  // Populate Sector Dropdown
   const sortedSectors = Array.from(sectorsSet).sort();
   els.sectorFilter.innerHTML = '<option value="ALL">ทุก Sector</option>';
   sortedSectors.forEach((sec) => {
@@ -346,15 +423,12 @@ function processLoadedData(stocksCsv, industriesCsv, timestamp, fromCache) {
     els.sectorFilter.appendChild(opt);
   });
 
-  // Update Sync Status Badge
   const timeStr = new Date(timestamp).toLocaleTimeString('th-TH', {
     hour: '2-digit',
     minute: '2-digit'
   });
-  setSyncStatus(
-    'online',
-    `ซิงก์ล่าสุด ${timeStr} (${fromCache ? 'แคช' : 'สดจาก GitHub'})`
-  );
+  const tag = fromCache ? 'แคช' : sourceName || 'อัปเดตสด';
+  setSyncStatus('online', `ซิงก์ ${timeStr} (${tag})`);
 
   els.kpiTotal.textContent = allStocks.length.toLocaleString();
   els.stateMessage.hidden = true;
@@ -413,14 +487,13 @@ function runFilterAndRender() {
     return true;
   });
 
-  // Sort Results
   const sortMode = els.sortBy.value;
   filteredStocks.sort((a, b) => {
     switch (sortMode) {
       case 'rs_gain_desc':
         return b.rsGain1m - a.rsGain1m || b.rs - a.rs;
       case 'high_asc':
-        return b.pctFromHigh - a.pctFromHigh; // ใกล้ 0% มากที่สุดขึ้นก่อน
+        return b.pctFromHigh - a.pctFromHigh;
       case 'vol_desc':
         return b.avgVol50 - a.avgVol50;
       case 'mcap_desc':
@@ -450,7 +523,6 @@ function updateKpis() {
   const avgRs = filteredStocks.reduce((acc, s) => acc + s.rs, 0) / count;
   els.kpiAvgRs.textContent = avgRs.toFixed(1);
 
-  // Find Top Industry among filtered stocks
   const indCounts = {};
   filteredStocks.forEach((s) => {
     if (s.industry && s.industry !== 'Other') {
@@ -499,7 +571,6 @@ function renderCurrentPage() {
   const start = (currentPage - 1) * PAGE_SIZE;
   const pageItems = filteredStocks.slice(start, start + PAGE_SIZE);
 
-  // Render Desktop Table Rows
   els.stockTableBody.innerHTML = pageItems
     .map((s) => {
       const tvUrl = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(s.ticker)}`;
@@ -540,7 +611,6 @@ function renderCurrentPage() {
     })
     .join('');
 
-  // Render Mobile Cards
   els.mobileCardList.innerHTML = pageItems
     .map((s) => {
       const tvUrl = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(s.ticker)}`;

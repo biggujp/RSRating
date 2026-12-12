@@ -8,7 +8,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
-  <!-- PapaParse สำหรับอ่าน CSV จาก GitHub Raw URL ได้แม่นยำ -->
   <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js" defer></script>
   <script src="script.js" defer></script>
 </head>
@@ -25,7 +24,7 @@
       </div>
 
       <div class="header-actions">
-        <div class="sync-badge" id="syncStatus" title="ดึงข้อมูลสดจาก GitHub Raw CSV">
+        <div class="sync-badge" id="syncStatus" title="ดึงข้อมูลจาก GitHub">
           <span class="status-dot loading" id="statusDot"></span>
           <span id="statusText">กำลังโหลดข้อมูล...</span>
         </div>
@@ -217,7 +216,7 @@
         <!-- Loading / Error Banner -->
         <div id="stateMessage" class="state-box">
           <div class="spinner"></div>
-          <p>กำลังดึงข้อมูล RS Rating ล่าสุดจาก GitHub...</p>
+          <p id="loadingDetail">กำลังเชื่อมต่อแหล่งข้อมูล RS Rating...</p>
         </div>
 
         <!-- Desktop Table View -->
