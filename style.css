@@ -619,10 +619,28 @@ body {
   gap: 10px;
 }
 
+.stock-card {
+  max-width: 100%;
+}
+
 .stock-card-top {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  gap: 8px;
+}
+
+.stock-card-top > div {
+  min-width: 0;
+}
+
+.stock-card-top > div:first-child {
+  flex: 1 1 auto;
+}
+
+.stock-card-top > div:last-child {
+  flex: 0 0 auto;
+  flex-wrap: wrap;
 }
 
 .stock-card-grid {
@@ -732,7 +750,50 @@ body {
 
   .header-actions {
     width: 100%;
-    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .header-actions .btn {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .sync-badge {
+    order: -1;
+    width: 100%;
+    justify-content: center;
+  }
+
+  .toolbar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .sort-control {
+    width: 100%;
+  }
+
+  .sort-control select {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .stock-card {
+    padding: 12px;
+  }
+
+  .stock-card-grid {
+    padding: 8px;
+    gap: 6px;
+    font-size: 0.74rem;
+  }
+
+  .stock-card-grid > div {
+    min-width: 0;
+  }
+
+  .stock-card-grid strong {
+    overflow-wrap: anywhere;
   }
 }
 
