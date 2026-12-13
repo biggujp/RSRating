@@ -13,6 +13,11 @@ const MIRROR_SOURCES = [
     name: 'jsDelivr CDN',
     stocks: 'https://cdn.jsdelivr.net/gh/lssee003/relative-strength@main/output/rs_stocks.csv',
     industries: 'https://cdn.jsdelivr.net/gh/lssee003/relative-strength@main/output/rs_industries.csv'
+  },
+  {
+    name: 'GitHack Mirror',
+    stocks: 'https://raw.githack.com/lssee003/relative-strength/main/output/rs_stocks.csv',
+    industries: 'https://raw.githack.com/lssee003/relative-strength/main/output/rs_industries.csv'
   }
 ];
 
@@ -20,6 +25,7 @@ const CACHE_KEY = 'rs_scanner_parsed_v2';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // แคชข้อมูลที่ประมวลผลแล้ว 6 ชั่วโมง
 const FETCH_TIMEOUT_MS = 12000; // ตัดต่อถ้าแหล่งข้อมูลใดช้าเกิน 12 วินาที แล้วสลับสำรองทันที
 const PAGE_SIZE = 50;
+const DATA_DATE_KEY = 'rs_scanner_data_date_v1';
 
 let allStocks = [];
 let filteredStocks = [];
@@ -64,6 +70,32 @@ const PRESETS = {
     minMarketCap: 2000000000,
     revGrowth: true
   },
+  stage3: {
+    label: 'ขึ้นยอด / แจกของ (Stage 3)',
+    minRs: 50,
+    maxRs: 95,
+    momentumUp: false,
+    momentumDown: true,
+    topIndustry: false,
+    minFromHigh: -20,
+    maxFromHigh: -2,
+    minVol50: 300000,
+    minMarketCap: 1000000000,
+    revGrowth: false
+  },
+  stage4: {
+    label: 'ขาลง / แจกของหนัก (Stage 4)',
+    minRs: 0,
+    maxRs: 45,
+    momentumUp: false,
+    momentumDown: true,
+    topIndustry: false,
+    minFromHigh: -99,
+    maxFromHigh: -20,
+    minVol50: 300000,
+    minMarketCap: 300000000,
+    revGrowth: false
+  },
   all: {
     label: 'แสดงทั้งหมด (ไม่กรอง)',
     minRs: 0,
@@ -89,6 +121,7 @@ const els = {
   kpiTotal: document.getElementById('kpiTotal'),
   kpiMatched: document.getElementById('kpiMatched'),
   kpiPresetLabel: document.getElementById('kpiPresetLabel'),
+  kpiUpdateInfo: document.getElementById('kpiUpdateInfo'),
   kpiAvgRs: document.getElementById('kpiAvgRs'),
   kpiTopIndustry: document.getElementById('kpiTopIndustry'),
   kpiTopIndustryCount: document.getElementById('kpiTopIndustryCount'),
@@ -96,6 +129,7 @@ const els = {
   minRs: document.getElementById('minRs'),
   maxRs: document.getElementById('maxRs'),
   chkMomentumUp: document.getElementById('chkMomentumUp'),
+  chkMomentumDown: document.getElementById('chkMomentumDown'),
   chkTopIndustry: document.getElementById('chkTopIndustry'),
   minFromHigh: document.getElementById('minFromHigh'),
   maxFromHigh: document.getElementById('maxFromHigh'),
@@ -141,6 +175,7 @@ function bindEvents() {
     els.minRs,
     els.maxRs,
     els.chkMomentumUp,
+    els.chkMomentumDown,
     els.chkTopIndustry,
     els.minFromHigh,
     els.maxFromHigh,
@@ -160,6 +195,17 @@ function bindEvents() {
       currentPage = 1;
       runFilterAndRender();
     });
+  });
+
+  els.chkMomentumUp.addEventListener('change', () => {
+    if (els.chkMomentumUp.checked) els.chkMomentumDown.checked = false;
+    currentPage = 1;
+    runFilterAndRender();
+  });
+  els.chkMomentumDown.addEventListener('change', () => {
+    if (els.chkMomentumDown.checked) els.chkMomentumUp.checked = false;
+    currentPage = 1;
+    runFilterAndRender();
   });
 
   els.btnRefresh.addEventListener('click', () => {
@@ -209,6 +255,7 @@ function applyPreset(presetKey) {
   els.minRs.value = p.minRs;
   els.maxRs.value = p.maxRs;
   els.chkMomentumUp.checked = p.momentumUp;
+  els.chkMomentumDown.checked = !!p.momentumDown;
   els.chkTopIndustry.checked = p.topIndustry;
   els.minFromHigh.value = p.minFromHigh;
   els.maxFromHigh.value = p.maxFromHigh;
@@ -339,10 +386,8 @@ async function loadData(forceRefresh = false) {
         const rs3m = parseFloat(row['3M_RS_Percentile']) || 0;
         const rs6m = parseFloat(row['6M_RS_Percentile']) || 0;
 
-        let pctHigh = parseFloat(row.PctFrom52WkHigh);
-        if (!isNaN(pctHigh) && Math.abs(pctHigh) <= 1.5 && pctHigh !== 0) {
-          pctHigh = pctHigh * 100;
-        }
+        // แหล่งข้อมูลส่งค่า PctFrom52WkHigh มาเป็นเปอร์เซ็นต์อยู่แล้ว (เช่น -3.54 = ต่ำกว่า High 3.54%)
+        const pctHigh = parseFloat(row.PctFrom52WkHigh);
 
         const sector = (row.Sector || 'Other').trim();
         const industry = (row.Industry || 'Other').trim();
@@ -432,8 +477,54 @@ function applyParsedDataset(stocks, industries, timestamp, fromCache, sourceName
 
   els.kpiTotal.textContent = allStocks.length.toLocaleString();
   els.stateMessage.hidden = true;
+  refreshDataDate();
 
   runFilterAndRender();
+}
+
+function refreshDataDate() {
+  const render = (iso) => {
+    if (!iso) return;
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return;
+    const dateStr = d.toLocaleDateString('th-TH', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric'
+    });
+    els.kpiUpdateInfo.textContent = `ข้อมูล ณ ${dateStr} • อัปเดตทุกวันหลังตลาดสหรัฐฯ ปิด`;
+  };
+
+  try {
+    const cached = JSON.parse(localStorage.getItem(DATA_DATE_KEY) || 'null');
+    if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+      render(cached.date);
+      return;
+    }
+  } catch {
+    // ignore bad cache
+  }
+
+  // ดึงวันที่อัปเดตล่าสุดของไฟล์ข้อมูลจาก GitHub API (ถ้าล้มเหลวก็ข้ามไปเงียบ ๆ)
+  fetch(
+    'https://api.github.com/repos/lssee003/relative-strength/commits?path=output/rs_stocks.csv&per_page=1',
+    { headers: { Accept: 'application/vnd.github+json' } }
+  )
+    .then((res) => (res.ok ? res.json() : null))
+    .then((list) => {
+      const iso = list && list[0] && list[0].commit && list[0].commit.committer.date;
+      if (!iso) return;
+      render(iso);
+      try {
+        localStorage.setItem(
+          DATA_DATE_KEY,
+          JSON.stringify({ date: iso, timestamp: Date.now() })
+        );
+      } catch {
+        // ignore quota
+      }
+    })
+    .catch(() => {});
 }
 
 function setSyncStatus(state, text) {
@@ -446,6 +537,8 @@ function runFilterAndRender() {
   const minRs = parseFloat(els.minRs.value) || 0;
   const maxRs = parseFloat(els.maxRs.value) || 99;
   const requireMomentum = els.chkMomentumUp.checked;
+  // กันสถานะชนกันชั่วขณะตอนสลับ checkbox: ถ้าติ๊กทั้งคู่ ให้ยึด "เร่งตัวขึ้น" ก่อน
+  const requireMomentumDown = els.chkMomentumDown.checked && !requireMomentum;
   const requireTopInd = els.chkTopIndustry.checked;
   const minFromHigh = parseFloat(els.minFromHigh.value);
   const maxFromHigh = parseFloat(els.maxFromHigh.value);
@@ -466,6 +559,10 @@ function runFilterAndRender() {
 
     if (requireMomentum) {
       if (!(s.rs > s.rs1m && s.rs1m >= s.rs3m && s.rs3m > 0)) return false;
+    }
+
+    if (requireMomentumDown) {
+      if (!(s.rs < s.rs1m && s.rs1m <= s.rs3m)) return false;
     }
 
     if (requireTopInd) {
@@ -543,6 +640,30 @@ function updateKpis() {
   els.kpiTopIndustryCount.textContent = `พบ ${topCount} ตัวในกลุ่มนี้`;
 }
 
+const STAGE_META = {
+  1: { cls: 's1', label: 'S1', title: 'Stage 1: สร้างฐาน / สะสม' },
+  2: { cls: 's2', label: 'S2', title: 'Stage 2: ระยะขึ้น / ผู้นำ' },
+  3: { cls: 's3', label: 'S3', title: 'Stage 3: ขึ้นยอด / แจกของ' },
+  4: { cls: 's4', label: 'S4', title: 'Stage 4: ขาลง / อ่อนแรง' }
+};
+
+// ประเมินระยะคร่าว ๆ จาก RS กับโมเมนตัม (ไม่ใช่คำแนะนำลงทุน)
+function classifyStage(s) {
+  const down = s.rs < s.rs1m && s.rs1m <= s.rs3m;
+  const up = s.rs > s.rs1m && s.rs1m >= s.rs3m;
+  if (down && s.rs <= 45 && s.pctFromHigh <= -20) return 4;
+  if (down && s.rs <= 45) return 4;
+  if (down && (s.rs3m >= 70 || s.pctFromHigh <= -10)) return 3;
+  if (up && s.rs >= 75) return 2;
+  if (down) return 3;
+  return s.rs >= 70 && s.pctFromHigh >= -15 ? 2 : 1;
+}
+
+function stageBadge(s) {
+  const meta = STAGE_META[classifyStage(s)];
+  return `<span class="stage-pill ${meta.cls}" title="${meta.title}">${meta.label}</span>`;
+}
+
 function renderCurrentPage() {
   const total = filteredStocks.length;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -583,6 +704,7 @@ function renderCurrentPage() {
             <div class="ticker-cell">
               <span class="ticker-symbol">${s.ticker}</span>
               <span class="ticker-exch">${s.exchange}</span>
+              ${stageBadge(s)}
             </div>
           </td>
           <td><span class="${pillClass}">${s.rs.toFixed(0)}</span></td>
@@ -624,6 +746,7 @@ function renderCurrentPage() {
               <div style="display:flex; align-items:center; gap:8px;">
                 <span class="ticker-symbol" style="font-size:1.05rem;">${s.ticker}</span>
                 <span class="ticker-exch">${s.exchange}</span>
+                ${stageBadge(s)}
               </div>
               <div class="industry-name" style="margin-top:2px;">${s.sector} &bull; ${s.industry}</div>
             </div>
@@ -711,8 +834,7 @@ function exportFilteredCsv() {
   ]);
 
   const csvContent =
-    '﻿' + [headers.join(','), ...rows.map((r) => r.join(','))].join('
-');
+    '﻿' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);

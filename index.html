@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RS Stage Scanner — คัดกรองหุ้นระยะสะสมเตรียมขึ้น</title>
+  <title>RS Stage Scanner — คัดกรองหุ้นครบ 4 ระยะ (Stage 1-4)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -19,7 +19,7 @@
         <div class="brand-logo" aria-hidden="true">RS</div>
         <div>
           <h1>RS Stage Scanner</h1>
-          <p class="subtitle">ระบบคัดกรองหุ้นสหรัฐฯ ระยะสะสมพลัง (Stage 1 &rarr; Stage 2) อัปเดตอัตโนมัติรายวัน</p>
+          <p class="subtitle">ระบบคัดกรองหุ้นสหรัฐฯ ครบ 4 ระยะ (Stage 1 &rarr; Stage 4) อัปเดตอัตโนมัติรายวัน</p>
         </div>
       </div>
 
@@ -49,10 +49,10 @@
       <div class="kpi-card">
         <span class="kpi-label">หุ้นทั้งหมดในฐานข้อมูล</span>
         <strong class="kpi-value" id="kpiTotal">-</strong>
-        <span class="kpi-sub">อัปเดตทุกวันหลังตลาดสหรัฐฯ ปิด</span>
+        <span class="kpi-sub" id="kpiUpdateInfo">อัปเดตทุกวันหลังตลาดสหรัฐฯ ปิด</span>
       </div>
       <div class="kpi-card highlight">
-        <span class="kpi-label">หุ้นผ่านเกณฑ์ระยะสะสม</span>
+        <span class="kpi-label">หุ้นผ่านเกณฑ์ที่เลือก</span>
         <strong class="kpi-value" id="kpiMatched">-</strong>
         <span class="kpi-sub" id="kpiPresetLabel">โหมด: สะสมเตรียมขึ้น (Accumulation)</span>
       </div>
@@ -93,6 +93,14 @@
               <strong>หุ้นผู้นำจ่อเบรก (Power Leader)</strong>
               <span>RS &ge; 90, ห่าง High ไม่เกิน 5%</span>
             </button>
+            <button type="button" class="preset-btn" data-preset="stage3">
+              <strong>ขึ้นยอด / แจกของ (Stage 3)</strong>
+              <span>RS เด่นแต่เริ่มอ่อนตัว, หลุดจาก High</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="stage4">
+              <strong>ขาลง / แจกของหนัก (Stage 4)</strong>
+              <span>RS ต่ำ, โมเมนตัมลง, ห่าง High &ge; 20%</span>
+            </button>
             <button type="button" class="preset-btn" data-preset="all">
               <strong>แสดงทั้งหมด (ไม่กรอง)</strong>
               <span>ดูหุ้นทั้งหมดในตาราง</span>
@@ -126,6 +134,14 @@
               <span>RS เร่งตัวขึ้น (ปัจจุบัน &gt; 1M &gt; 3M)</span>
             </label>
             <small class="help-text">จับสัญญาณแรงซื้อสะสมต่อเนื่องตลอด 3 เดือน</small>
+          </div>
+
+          <div class="form-group checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkMomentumDown" />
+              <span>RS อ่อนตัวลง (ปัจจุบัน &lt; 1M &lt; 3M)</span>
+            </label>
+            <small class="help-text">ใช้คู่กับ Stage 3/4 เพื่อหาหุ้นที่แรงส่งกำลังจางลง</small>
           </div>
 
           <div class="form-group checkbox-group">
